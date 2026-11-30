@@ -466,25 +466,50 @@ def _comment_html(comment: str, format: str = "markdown") -> str:
 
 
 class ZendeskClient:
-    def __init__(self, subdomain: str, email: str, token: str):
+    def __init__(
+        self,
+        subdomain: str,
+        email: Optional[str] = None,
+        token: Optional[str] = None,
+        oauth_token: Optional[str] = None,
+    ):
         """
         Initialize the Zendesk client using zenpy lib and direct API.
+
+        Two authentication modes:
+        - OAuth access token (`oauth_token`): sent as `Authorization: Bearer <token>`;
+          `email` and `token` are ignored.
+        - API token (`email` + `token`): sent as Basic `email/token:token`.
+
+        When both are given, the OAuth access token is used.
         """
-        self.client = Zenpy(
-            subdomain=subdomain,
-            email=email,
-            token=token
-        )
+        if not subdomain:
+            raise ValueError("Zendesk subdomain is required (ZENDESK_SUBDOMAIN).")
+
+        if oauth_token:
+            self.auth_mode = "oauth"
+            # Pass only oauth_token: Zenpy prefers `token` over `oauth_token` when both are set.
+            self.client = Zenpy(subdomain=subdomain, oauth_token=oauth_token)
+            self.email = None
+            self.token = None
+            self.auth_header = f"Bearer {oauth_token}"
+        elif email and token:
+            self.auth_mode = "api_token"
+            self.client = Zenpy(subdomain=subdomain, email=email, token=token)
+            self.email = email
+            self.token = token
+            credentials = f"{email}/token:{token}"
+            encoded_credentials = base64.b64encode(credentials.encode()).decode('ascii')
+            self.auth_header = f"Basic {encoded_credentials}"
+        else:
+            raise ValueError(
+                "Zendesk credentials are missing: set ZENDESK_OAUTH_TOKEN, "
+                "or both ZENDESK_EMAIL and ZENDESK_API_KEY."
+            )
 
         # For direct API calls
         self.subdomain = subdomain
-        self.email = email
-        self.token = token
         self.base_url = f"https://{subdomain}.zendesk.com/api/v2"
-        # Create basic auth header
-        credentials = f"{email}/token:{token}"
-        encoded_credentials = base64.b64encode(credentials.encode()).decode('ascii')
-        self.auth_header = f"Basic {encoded_credentials}"
 
     # --- shared HTTP path -----------------------------------------------------
 
