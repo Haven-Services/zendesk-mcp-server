@@ -25,8 +25,13 @@ load_dotenv()
 zendesk_client = ZendeskClient(
     subdomain=os.getenv("ZENDESK_SUBDOMAIN"),
     email=os.getenv("ZENDESK_EMAIL"),
-    token=os.getenv("ZENDESK_API_KEY")
+    token=os.getenv("ZENDESK_API_KEY"),
+    oauth_token=os.getenv("ZENDESK_OAUTH_TOKEN"),
 )
+if zendesk_client.auth_mode == "oauth":
+    logger.info("zendesk auth: OAuth access token (ZENDESK_OAUTH_TOKEN)")
+else:
+    logger.info("zendesk auth: API token (ZENDESK_EMAIL + ZENDESK_API_KEY)")
 
 server = Server("Zendesk Server")
 

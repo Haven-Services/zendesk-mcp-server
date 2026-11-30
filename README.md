@@ -35,6 +35,43 @@ This server provides a comprehensive integration with Zendesk. It offers:
 }
 ```
 
+### Authentication
+
+The server reads its Zendesk credentials from environment variables (or `.env`). It supports two modes and logs
+which one is in use at startup; it never logs the credential.
+
+| Mode | Variables | Sent as |
+|---|---|---|
+| OAuth access token | `ZENDESK_SUBDOMAIN`, `ZENDESK_OAUTH_TOKEN` | `Authorization: Bearer <token>` |
+| API token | `ZENDESK_SUBDOMAIN`, `ZENDESK_EMAIL`, `ZENDESK_API_KEY` | `Authorization: Basic <email/token:token>` |
+
+When `ZENDESK_OAUTH_TOKEN` is set it wins and `ZENDESK_EMAIL` / `ZENDESK_API_KEY` are ignored. With neither mode
+configured the server exits at startup with an error naming the missing variables.
+
+Zendesk is retiring API tokens: no new ones can be created from 2026-10-27, and all stop working on 2027-04-30
+([API token deprecation notice](https://support.zendesk.com/hc/en-us/articles/4408889192858),
+[Migrating from API tokens to OAuth access tokens](https://developer.zendesk.com/documentation/authentication/oauth-migration/)).
+
+An OAuth access token acts as the Zendesk user who authorized it, so changes made through the server are attributed
+to that user and the token can be revoked for that user alone. Points to know:
+
+- **Tokens expire.** Access tokens default to 30 minutes (configurable from 5 minutes to 48 hours through
+  `expires_in`) and are renewed with a single-use refresh token (default 30 days, 7 to 90 days). Expiry is enforced
+  for OAuth clients created from 2026-04-30; older clients must adopt the refresh flow by 2027-04-01
+  ([Working with OAuth refresh tokens](https://developer.zendesk.com/documentation/authentication/refresh-token/)).
+  This server uses the token as given and does not refresh it: when it expires, set a new one and restart the server.
+- **PKCE and public clients are supported.** A client registered as *Public* must use the authorization code flow
+  with PKCE and sends no client secret; a *Confidential* client may use PKCE as well
+  ([Using OAuth authentication with your application](https://support.zendesk.com/hc/en-us/articles/4408845965210-Using-OAuth-authentication-with-your-application)).
+- **Getting a token for your own account.** An admin registers an OAuth client once in Admin Center (Apps and
+  integrations > APIs > OAuth clients); redirect URLs may be `http://localhost` or `http://127.0.0.1`. The user then
+  runs the authorization code flow: they sign in at `https://<subdomain>.zendesk.com/oauth/authorizations/new`,
+  approve access, and the returned code (valid 120 seconds) is exchanged at `https://<subdomain>.zendesk.com/oauth/tokens`
+  for the access and refresh tokens, which go only to the user's machine. Admins can list tokens but see only the
+  first 10 characters of each
+  ([Getting information about OAuth access tokens](https://developer.zendesk.com/documentation/authentication/viewing-oauth-tokens/)).
+  The client credentials flow is not suitable for this: its tokens act as the user who created the OAuth client.
+
 ### Docker
 
 You can containerize the server if you prefer an isolated runtime:
