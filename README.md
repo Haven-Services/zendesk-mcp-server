@@ -37,16 +37,40 @@ This server provides a comprehensive integration with Zendesk. It offers:
 
 ### Authentication
 
-The server reads its Zendesk credentials from environment variables (or `.env`). It supports two modes and logs
-which one is in use at startup; it never logs the credential.
+The server reads its Zendesk credentials from environment variables (or `.env`). It supports three modes and logs
+which one is in use at startup; it never logs a credential.
 
 | Mode | Variables | Sent as |
 |---|---|---|
-| OAuth access token | `ZENDESK_SUBDOMAIN`, `ZENDESK_OAUTH_TOKEN` | `Authorization: Bearer <token>` |
+| OAuth access token (static) | `ZENDESK_SUBDOMAIN`, `ZENDESK_OAUTH_TOKEN` | `Authorization: Bearer <token>` |
+| OAuth sign-in (auto-refresh) | `ZENDESK_SUBDOMAIN`, `ZENDESK_OAUTH_CLIENT_ID` | `Authorization: Bearer <token>`, renewed by the server |
 | API token | `ZENDESK_SUBDOMAIN`, `ZENDESK_EMAIL`, `ZENDESK_API_KEY` | `Authorization: Basic <email/token:token>` |
 
-When `ZENDESK_OAUTH_TOKEN` is set it wins and `ZENDESK_EMAIL` / `ZENDESK_API_KEY` are ignored. With neither mode
+The first mode whose variables are set wins, in the order of the table: a non-empty `ZENDESK_OAUTH_TOKEN` is used as
+given, else a non-empty `ZENDESK_OAUTH_CLIENT_ID` selects the stored sign-in, else the API token. With none
 configured the server exits at startup with an error naming the missing variables.
+
+**OAuth sign-in mode.** `zendesk-mcp-login` signs the user in once in the browser and stores the token set in the
+operating system's credential store (Windows Credential Manager, macOS Keychain) under the service name
+`zendesk-mcp-oauth` and the subdomain as the account. The server reads it from there, refreshes the access token
+two minutes before it expires and once after a 401, writes each new refresh token back (refresh tokens are
+single-use), and rebuilds its Zenpy client with the new token. A sign-in written by `zendesk-mcp-login` or a refresh
+made by another server process on the same machine is picked up from the store on the next refresh. When no sign-in
+is stored, or Zendesk refuses the refresh token, the server reports an error that names `zendesk-mcp-login`.
+
+`zendesk-mcp-login` options, each with an environment default:
+
+| Option | Environment default | Built-in default |
+|---|---|---|
+| `--subdomain` | `ZENDESK_SUBDOMAIN` | none |
+| `--client-id` | `ZENDESK_OAUTH_CLIENT_ID` | none |
+| `--scopes` | `ZENDESK_OAUTH_SCOPES` | `read tickets:write` |
+| `--redirect-uri` | `ZENDESK_OAUTH_REDIRECT_URI` | `http://127.0.0.1:8765/callback` |
+| `--no-browser` | | opens the default browser |
+| `--timeout` | | 300 seconds |
+
+It uses the authorization code flow with PKCE (S256) for a *Public* OAuth client, sends no client secret, checks
+the `state` value on the redirect, listens only on `127.0.0.1` for that one redirect, and never prints a token.
 
 Zendesk is retiring API tokens: no new ones can be created from 2026-10-27, and all stop working on 2027-04-30
 ([API token deprecation notice](https://support.zendesk.com/hc/en-us/articles/4408889192858),
@@ -59,10 +83,14 @@ to that user and the token can be revoked for that user alone. Points to know:
   `expires_in`) and are renewed with a single-use refresh token (default 30 days, 7 to 90 days). Expiry is enforced
   for OAuth clients created from 2026-04-30; older clients must adopt the refresh flow by 2027-04-01
   ([Working with OAuth refresh tokens](https://developer.zendesk.com/documentation/authentication/refresh-token/)).
-  This server uses the token as given and does not refresh it: when it expires, set a new one and restart the server.
+  In the static mode the server uses the token as given: when it expires, set a new one and restart the server.
+  The OAuth sign-in mode renews it on its own.
 - **PKCE and public clients are supported.** A client registered as *Public* must use the authorization code flow
   with PKCE and sends no client secret; a *Confidential* client may use PKCE as well
   ([Using OAuth authentication with your application](https://support.zendesk.com/hc/en-us/articles/4408845965210-Using-OAuth-authentication-with-your-application)).
+  A public client also refreshes without a client secret: the refresh request carries `grant_type`,
+  `refresh_token` and `client_id` only
+  ([Migrating from API tokens to OAuth access tokens](https://developer.zendesk.com/documentation/authentication/oauth-migration/)).
 - **Getting a token for your own account.** An admin registers an OAuth client once in Admin Center (Apps and
   integrations > APIs > OAuth clients); redirect URLs may be `http://localhost` or `http://127.0.0.1`. The user then
   runs the authorization code flow: they sign in at `https://<subdomain>.zendesk.com/oauth/authorizations/new`,
@@ -71,6 +99,60 @@ to that user and the token can be revoked for that user alone. Points to know:
   first 10 characters of each
   ([Getting information about OAuth access tokens](https://developer.zendesk.com/documentation/authentication/viewing-oauth-tokens/)).
   The client credentials flow is not suitable for this: its tokens act as the user who created the OAuth client.
+
+### Technician setup (OAuth sign-in)
+
+Each technician signs in with their own Zendesk user; the tokens stay in that user's credential store on their own
+machine. An admin registers the OAuth client once (kind *Public*, redirect URL `http://127.0.0.1:8765/callback`,
+scopes `read` and `tickets:write`) and gives technicians its subdomain and client identifier. Neither is a secret.
+
+**Windows** (PowerShell):
+
+1. Install uv:
+
+   ```powershell
+   powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"
+   ```
+
+   Close and reopen PowerShell so `uv` is on the `PATH`.
+2. Install the server and the login command:
+
+   ```powershell
+   uv tool install git+https://github.com/Haven-Services/zendesk-mcp-server.git
+   ```
+
+   This puts `zendesk` and `zendesk-mcp-login` on the `PATH` (`uv tool update-shell` adds the folder if it is missing).
+3. Sign in once; the browser opens, sign in to Zendesk and choose **Allow**:
+
+   ```powershell
+   zendesk-mcp-login --subdomain <subdomain> --client-id <client identifier>
+   ```
+
+   It ends with `Signed in to <subdomain>.zendesk.com. Tokens saved in ...`. The entry appears in Credential Manager
+   under *Windows Credentials* > *Generic Credentials* as `zendesk-mcp-oauth` (or `<subdomain>@zendesk-mcp-oauth`).
+4. Add the server to the MCP client (Claude Desktop: `%APPDATA%\Claude\claude_desktop_config.json`) with the command
+   `zendesk` and two environment variables, `ZENDESK_SUBDOMAIN` and `ZENDESK_OAUTH_CLIENT_ID`, set to the same
+   values. Leave `ZENDESK_OAUTH_TOKEN`, `ZENDESK_EMAIL` and `ZENDESK_API_KEY` unset.
+
+   ```json
+   {
+     "mcpServers": {
+       "zendesk": {
+         "command": "zendesk",
+         "env": {
+           "ZENDESK_SUBDOMAIN": "<subdomain>",
+           "ZENDESK_OAUTH_CLIENT_ID": "<client identifier>"
+         }
+       }
+     }
+   }
+   ```
+
+5. Restart the MCP client. Run `zendesk-mcp-login` again only when the server reports that a sign-in is needed.
+
+**macOS** (Terminal): the same steps, with uv installed by `curl -LsSf https://astral.sh/uv/install.sh | sh` and the
+Claude Desktop configuration at `~/Library/Application Support/Claude/claude_desktop_config.json`. The tokens are stored
+in the login Keychain as `zendesk-mcp-oauth`.
 
 ### Docker
 

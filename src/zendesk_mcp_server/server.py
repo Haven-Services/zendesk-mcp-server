@@ -27,9 +27,12 @@ zendesk_client = ZendeskClient(
     email=os.getenv("ZENDESK_EMAIL"),
     token=os.getenv("ZENDESK_API_KEY"),
     oauth_token=os.getenv("ZENDESK_OAUTH_TOKEN"),
+    oauth_client_id=os.getenv("ZENDESK_OAUTH_CLIENT_ID"),
 )
 if zendesk_client.auth_mode == "oauth":
     logger.info("zendesk auth: OAuth access token (ZENDESK_OAUTH_TOKEN)")
+elif zendesk_client.auth_mode == "oauth_refresh":
+    logger.info("zendesk auth: OAuth sign-in from the OS credential store (ZENDESK_OAUTH_CLIENT_ID), auto-refresh")
 else:
     logger.info("zendesk auth: API token (ZENDESK_EMAIL + ZENDESK_API_KEY)")
 
