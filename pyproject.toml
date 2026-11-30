@@ -11,6 +11,7 @@ dependencies = [
     "requests>=2.32",
     "cachetools>=5",
     "markdown-it-py>=3",
+    "keyring>=25",
 ]
 
 [dependency-groups]
@@ -24,3 +25,4 @@ build-backend = "hatchling.build"
 
 [project.scripts]
 zendesk = "zendesk_mcp_server:main"
+zendesk-mcp-login = "zendesk_mcp_server.oauth:login_main"

@@ -11,3 +11,7 @@ import os
 os.environ.setdefault("ZENDESK_SUBDOMAIN", "test")
 os.environ.setdefault("ZENDESK_EMAIL", "test@example.com")
 os.environ.setdefault("ZENDESK_API_KEY", "dummy-token")
+# Keep the import on the API-token path whatever the shell or a local .env holds
+# (python-dotenv does not override variables that are already set, even when empty).
+os.environ["ZENDESK_OAUTH_TOKEN"] = ""
+os.environ["ZENDESK_OAUTH_CLIENT_ID"] = ""

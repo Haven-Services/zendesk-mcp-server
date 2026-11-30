@@ -6,11 +6,14 @@ import urllib.parse
 import urllib.error
 import base64
 import requests as _requests
+from requests.adapters import HTTPAdapter
 
 from markdown_it import MarkdownIt
 from zenpy import Zenpy
 from zenpy.lib.api_objects import Comment
 from zenpy.lib.api_objects import Ticket as ZenpyTicket
+
+from zendesk_mcp_server.oauth import OAuthTokenManager
 
 
 # Field projections — single source of truth so the same record type returns the
@@ -472,6 +475,33 @@ def _comment_html(comment: str, format: str = "markdown") -> str:
     raise ValueError(f"format must be 'markdown' or 'html', got {format!r}")
 
 
+class _RefreshingBearerAdapter(HTTPAdapter):
+    """Transport for the Zenpy session in refreshing OAuth mode.
+
+    For requests to the tenant host that carry a Bearer header it sets the current access token (refreshing it
+    when close to expiry) and, on a 401, refreshes once and resends the request.
+    """
+
+    def __init__(self, token_manager: OAuthTokenManager, host: str, **kwargs):
+        super().__init__(**kwargs)
+        self._token_manager = token_manager
+        self._host = host
+
+    def send(self, request, **kwargs):
+        auth = request.headers.get('Authorization', '')
+        if urllib.parse.urlsplit(request.url).hostname != self._host or not auth.startswith('Bearer '):
+            return super().send(request, **kwargs)
+        token = self._token_manager.access_token()
+        request.headers['Authorization'] = f"Bearer {token}"
+        response = super().send(request, **kwargs)
+        if response.status_code != 401:
+            return response
+        response.close()
+        retry = request.copy()
+        retry.headers['Authorization'] = f"Bearer {self._token_manager.refresh_after_unauthorized(token)}"
+        return super().send(retry, **kwargs)
+
+
 class ZendeskClient:
     def __init__(
         self,
@@ -479,19 +509,25 @@ class ZendeskClient:
         email: Optional[str] = None,
         token: Optional[str] = None,
         oauth_token: Optional[str] = None,
+        oauth_client_id: Optional[str] = None,
+        token_manager: Optional[OAuthTokenManager] = None,
     ):
         """
         Initialize the Zendesk client using zenpy lib and direct API.
 
-        Two authentication modes:
-        - OAuth access token (`oauth_token`): sent as `Authorization: Bearer <token>`;
-          `email` and `token` are ignored.
+        Three authentication modes, in order of precedence:
+        - Static OAuth access token (`oauth_token`): sent as `Authorization: Bearer <token>`
+          and never refreshed; everything else is ignored.
+        - Refreshing OAuth (`oauth_client_id`, or an explicit `token_manager`): the token set
+          stored by `zendesk-mcp-login` in the OS credential store, refreshed before expiry
+          and once after a 401.
         - API token (`email` + `token`): sent as Basic `email/token:token`.
-
-        When both are given, the OAuth access token is used.
         """
         if not subdomain:
             raise ValueError("Zendesk subdomain is required (ZENDESK_SUBDOMAIN).")
+
+        self.subdomain = subdomain
+        self._token_manager: Optional[OAuthTokenManager] = None
 
         if oauth_token:
             self.auth_mode = "oauth"
@@ -500,6 +536,20 @@ class ZendeskClient:
             self.email = None
             self.token = None
             self.auth_header = f"Bearer {oauth_token}"
+        elif oauth_client_id or token_manager is not None:
+            self.auth_mode = "oauth_refresh"
+            self._token_manager = token_manager or OAuthTokenManager(subdomain, oauth_client_id)
+            self._session = _requests.Session()
+            self._session.mount(
+                "https://",
+                _RefreshingBearerAdapter(
+                    self._token_manager, f"{subdomain}.zendesk.com", **Zenpy.http_adapter_kwargs()
+                ),
+            )
+            self.email = None
+            self.token = None
+            self._rebuild_zenpy(self._token_manager.current_access_token)
+            self._token_manager.add_listener(self._rebuild_zenpy)
         elif email and token:
             self.auth_mode = "api_token"
             self.client = Zenpy(subdomain=subdomain, email=email, token=token)
@@ -511,12 +561,52 @@ class ZendeskClient:
         else:
             raise ValueError(
                 "Zendesk credentials are missing: set ZENDESK_OAUTH_TOKEN, "
+                "or ZENDESK_OAUTH_CLIENT_ID after running zendesk-mcp-login, "
                 "or both ZENDESK_EMAIL and ZENDESK_API_KEY."
             )
 
         # For direct API calls
-        self.subdomain = subdomain
         self.base_url = f"https://{subdomain}.zendesk.com/api/v2"
+
+    def _rebuild_zenpy(self, access_token: str) -> None:
+        """Build the Zenpy client on the refreshing session with the current access token."""
+        self.client = Zenpy(subdomain=self.subdomain, oauth_token=access_token, session=self._session)
+
+    @property
+    def auth_header(self) -> str:
+        """Authorization header for direct REST calls; in refreshing OAuth mode always a current token."""
+        manager = getattr(self, '_token_manager', None)
+        if manager is not None:
+            return f"Bearer {manager.access_token()}"
+        return self._auth_header
+
+    @auth_header.setter
+    def auth_header(self, value: str) -> None:
+        self._auth_header = value
+
+    def _retry_unauthorized(self, header: str) -> Optional[str]:
+        """After a 401: a fresh Authorization header when the token can be refreshed, else None."""
+        manager = getattr(self, '_token_manager', None)
+        if manager is None or not header.startswith('Bearer '):
+            return None
+        return f"Bearer {manager.refresh_after_unauthorized(header[len('Bearer '):])}"
+
+    def _urlopen_json(self, build_request, *, error_context: str, timeout: int) -> Dict[str, Any]:
+        """Open `build_request(auth_header)`; on a 401 in refreshing OAuth mode, refresh and retry once."""
+        header = self.auth_header
+        for attempt in (1, 2):
+            req = build_request(header)
+            try:
+                with urllib.request.urlopen(req, timeout=timeout) as response:
+                    return json.loads(response.read())
+            except urllib.error.HTTPError as e:
+                if e.code == 401 and attempt == 1:
+                    fresh = self._retry_unauthorized(header)
+                    if fresh is not None:
+                        header = fresh
+                        continue
+                error_body = e.read().decode('utf-8', errors='replace') if e.fp else "No response body"
+                raise Exception(f"Failed to {error_context}: HTTP {e.code} - {e.reason}. {error_body}")
 
     # --- shared HTTP path -----------------------------------------------------
 
@@ -536,15 +626,14 @@ class ZendeskClient:
         original type so the traceback survives for debugging.
         """
         url = f"{self.base_url}/{path.lstrip('/')}?{urllib.parse.urlencode(params)}"
-        req = urllib.request.Request(url)
-        req.add_header('Authorization', self.auth_header)
-        req.add_header('Content-Type', 'application/json')
-        try:
-            with urllib.request.urlopen(req, timeout=timeout) as response:
-                return json.loads(response.read())
-        except urllib.error.HTTPError as e:
-            error_body = e.read().decode('utf-8', errors='replace') if e.fp else "No response body"
-            raise Exception(f"Failed to {error_context}: HTTP {e.code} - {e.reason}. {error_body}")
+
+        def build(auth_header: str) -> urllib.request.Request:
+            req = urllib.request.Request(url)
+            req.add_header('Authorization', auth_header)
+            req.add_header('Content-Type', 'application/json')
+            return req
+
+        return self._urlopen_json(build, error_context=error_context, timeout=timeout)
 
     def _send_json(
         self,
@@ -563,15 +652,14 @@ class ZendeskClient:
         """
         url = f"{self.base_url}/{path.lstrip('/')}"
         data = json.dumps(payload).encode('utf-8')
-        req = urllib.request.Request(url, data=data, method=method)
-        req.add_header('Authorization', self.auth_header)
-        req.add_header('Content-Type', 'application/json')
-        try:
-            with urllib.request.urlopen(req, timeout=timeout) as response:
-                return json.loads(response.read())
-        except urllib.error.HTTPError as e:
-            error_body = e.read().decode('utf-8', errors='replace') if e.fp else "No response body"
-            raise Exception(f"Failed to {error_context}: HTTP {e.code} - {e.reason}. {error_body}")
+
+        def build(auth_header: str) -> urllib.request.Request:
+            req = urllib.request.Request(url, data=data, method=method)
+            req.add_header('Authorization', auth_header)
+            req.add_header('Content-Type', 'application/json')
+            return req
+
+        return self._urlopen_json(build, error_context=error_context, timeout=timeout)
 
     # --- Zenpy-backed methods (unchanged shape) -------------------------------
 
@@ -657,12 +745,23 @@ class ZendeskClient:
         """
         try:
             validated_url = _validate_attachment_url(content_url, self.subdomain)
+            header = self.auth_header
             response = _requests.get(
                 validated_url,
-                headers={'Authorization': self.auth_header},
+                headers={'Authorization': header},
                 timeout=30,
                 stream=True,
             )
+            if response.status_code == 401:
+                fresh = self._retry_unauthorized(header)
+                if fresh is not None:
+                    response.close()
+                    response = _requests.get(
+                        validated_url,
+                        headers={'Authorization': fresh},
+                        timeout=30,
+                        stream=True,
+                    )
             response.raise_for_status()
 
             content_type = response.headers.get('Content-Type', '').split(';')[0].strip().lower()
