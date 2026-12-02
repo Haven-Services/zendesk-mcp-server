@@ -523,6 +523,7 @@ class ZendeskClient:
           and once after a 401.
         - API token (`email` + `token`): sent as Basic `email/token:token`.
         """
+        subdomain = (subdomain or "").strip().lower()
         if not subdomain:
             raise ValueError("Zendesk subdomain is required (ZENDESK_SUBDOMAIN).")
 
