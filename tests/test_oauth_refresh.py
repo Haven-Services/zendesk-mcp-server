@@ -437,6 +437,24 @@ def test_client_refreshing_mode_sends_current_bearer(fake_keyring, monkeypatch):
     assert client.client.tickets.session.headers["Authorization"] == "Bearer dummy-access-1"
 
 
+def test_client_normalizes_subdomain_for_stored_sign_in_and_refresh_adapter(
+    fake_keyring, monkeypatch
+):
+    now = time.time()
+    seed(fake_keyring, expires_at=now + 1800, now=now)
+    seen = []
+    stub = _StubTransport([200], seen)
+    monkeypatch.setattr(zc.HTTPAdapter, "send", lambda self, request, **kw: stub.send(request, **kw))
+
+    client = ZendeskClient(subdomain=f" {SUB.upper()} ", oauth_client_id=CLIENT_ID)
+    response = client._session.get(f"https://{SUB}.zendesk.com/api/v2/tickets/1.json")
+
+    assert client.subdomain == SUB
+    assert client.base_url == f"https://{SUB}.zendesk.com/api/v2"
+    assert response.status_code == 200
+    assert seen == ["Bearer dummy-access-1"]
+
+
 def test_client_refreshes_once_on_401_and_rebuilds_zenpy(fake_keyring, monkeypatch):
     seed(fake_keyring)
     endpoint = FakeTokenEndpoint((200, token_body(2)))

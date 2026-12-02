@@ -334,7 +334,7 @@ class OAuthTokenManager:
 
     def __init__(self, subdomain: str, client_id: str, *, post: Callable[..., Any] = None,
                  clock: Callable[[], float] = time.time, margin: float = REFRESH_MARGIN_SECONDS):
-        self.subdomain = subdomain
+        self.subdomain = validate_subdomain(subdomain)
         self.client_id = client_id
         self._post = post
         self._clock = clock
@@ -342,9 +342,12 @@ class OAuthTokenManager:
         self._lock = threading.RLock()
         self._listeners: List[Callable[[str], None]] = []
         self._dead_refresh_token: Optional[str] = None
-        tokens = load_tokens(subdomain)
+        tokens = load_tokens(self.subdomain)
         if tokens is None:
-            raise LoginRequired(subdomain, f"No Zendesk OAuth sign-in is stored for {subdomain}.")
+            raise LoginRequired(
+                self.subdomain,
+                f"No Zendesk OAuth sign-in is stored for {self.subdomain}.",
+            )
         self._check_client(tokens)
         self._tokens = tokens
 
