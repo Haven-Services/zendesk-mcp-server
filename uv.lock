@@ -654,7 +654,7 @@ requires-dist = [
     { name = "cachetools", specifier = ">=5" },
     { name = "keyring", specifier = ">=25" },
     { name = "markdown-it-py", specifier = ">=3" },
-    { name = "mcp", specifier = ">=1.1.2" },
+    { name = "mcp", specifier = ">=1.1.2,<2" },
     { name = "python-dotenv", specifier = ">=1.0.1" },
     { name = "requests", specifier = ">=2.32" },
     { name = "zenpy", specifier = ">=2.0.56" },
