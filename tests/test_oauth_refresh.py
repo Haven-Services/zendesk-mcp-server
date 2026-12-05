@@ -130,6 +130,17 @@ def test_pkce_pair_is_s256_of_verifier():
     assert oauth.make_pkce_pair()[0] != verifier
 
 
+def test_default_scopes_cover_every_writable_resource():
+    assert set(oauth.DEFAULT_SCOPES.split()) == {
+        "read",
+        "tickets:write",
+        "account_settings:write",
+        "macros:write",
+        "triggers:write",
+        "hc:write",
+    }
+
+
 def test_authorize_url_carries_pkce_state_and_scopes():
     url = oauth.build_authorize_url(SUB, CLIENT_ID, oauth.DEFAULT_REDIRECT_URI, "read tickets:write",
                                     "dummy-state", "dummy-challenge")
@@ -257,6 +268,7 @@ def test_login_main_stores_tokens_and_prints_none(fake_keyring, capsys, monkeypa
     def open_browser(url):
         query = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(url).query))
         assert query["code_challenge_method"] == "S256"
+        assert query["scope"] == oauth.DEFAULT_SCOPES
         _hit(f"{redirect}?code=dummy-code&state={query['state']}", [])
         return True
 
@@ -270,6 +282,7 @@ def test_login_main_stores_tokens_and_prints_none(fake_keyring, capsys, monkeypa
     saved = stored(fake_keyring)
     assert saved.access_token == "dummy-access-1" and saved.refresh_token == "dummy-refresh-1"
     assert saved.client_id == CLIENT_ID
+    assert endpoint.calls[0]["data"]["scope"] == oauth.DEFAULT_SCOPES
     # the verifier sent at exchange is the one whose S256 hash went to the browser
     assert endpoint.calls[0]["data"]["code_verifier"]
     assert "dummy-access" not in out.out + out.err

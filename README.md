@@ -64,7 +64,7 @@ is stored, or Zendesk refuses the refresh token, the server reports an error tha
 |---|---|---|
 | `--subdomain` | `ZENDESK_SUBDOMAIN` | none |
 | `--client-id` | `ZENDESK_OAUTH_CLIENT_ID` | none |
-| `--scopes` | `ZENDESK_OAUTH_SCOPES` | `read tickets:write` |
+| `--scopes` | `ZENDESK_OAUTH_SCOPES` | `read tickets:write account_settings:write macros:write triggers:write hc:write` |
 | `--redirect-uri` | `ZENDESK_OAUTH_REDIRECT_URI` | `http://127.0.0.1:8765/callback` |
 | `--no-browser` | | opens the default browser |
 | `--timeout` | | 300 seconds |
@@ -104,7 +104,9 @@ to that user and the token can be revoked for that user alone. Points to know:
 
 Each technician signs in with their own Zendesk user; the tokens stay in that user's credential store on their own
 machine. An admin registers the OAuth client once (kind *Public*, redirect URL `http://127.0.0.1:8765/callback`,
-scopes `read` and `tickets:write`) and gives technicians its subdomain and client identifier. Neither is a secret.
+allowed scopes `read`, `tickets:write`, `account_settings:write`, `macros:write`, `triggers:write`, and `hc:write`)
+and gives technicians its subdomain and client identifier. Neither is a secret. After adding scopes to an existing
+client, each technician must run `zendesk-mcp-login` again so their stored token receives the new grants.
 
 **Windows** (PowerShell):
 
