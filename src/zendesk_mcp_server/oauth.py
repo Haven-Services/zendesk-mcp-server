@@ -35,7 +35,7 @@ logger = logging.getLogger("zendesk-mcp-server")
 
 KEYRING_SERVICE = "zendesk-mcp-oauth"
 DEFAULT_REDIRECT_URI = "http://127.0.0.1:8765/callback"
-DEFAULT_SCOPES = "read tickets:write"
+DEFAULT_SCOPES = "read tickets:write account_settings:write macros:write triggers:write hc:write"
 LOGIN_COMMAND = "zendesk-mcp-login"
 # Refresh when the access token has less than this many seconds left.
 REFRESH_MARGIN_SECONDS = 120
